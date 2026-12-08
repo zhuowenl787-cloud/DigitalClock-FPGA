@@ -1,0 +1,24 @@
+# Gowin 综合/布局布线中间产物（可由源码重新生成，不入库）
+fpga/**/impl/
+fpga/**/build/
+*.gprj.user
+
+# 仿真波形与编译产物
+*.vcd
+*.vvp
+*.fst
+*.lxt2
+
+# LaTeX 中间文件
+*.aux
+*.log
+*.toc
+*.out
+*.synctex.gz
+*.fls
+*.fdb_latexmk
+
+# 系统文件
+.DS_Store
+Thumbs.db
+desktop.ini

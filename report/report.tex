@@ -1,0 +1,921 @@
+\documentclass[a4paper]{report}
+
+\usepackage{xeCJK}
+\usepackage{float}
+\usepackage{fancyhdr}
+\usepackage{titlesec}
+\usepackage{graphicx}
+
+\setCJKmainfont [
+    Path = ../../_report-assets/fonts/,
+    Extension = .ttf,
+    UprightFont = *-Regular,
+    ItalicFont = *-Regular,
+    AutoFakeBold = true] {LXGWWenKaiMono} 
+\setCJKmonofont[
+    Path = ../../_report-assets/fonts/,
+    Extension = .ttf,
+    UprightFont = *-Regular,
+    ItalicFont = *-Regular,
+    AutoFakeBold = true] {LXGWWenKaiMono}
+
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{}
+\fancyhead[C]{数字电子技术基础课程设计}
+\fancyhead[R]{}
+\fancyfoot[C]{\thepage}
+
+\fancypagestyle{plain}{
+    \fancyhf{}
+    \fancyhead[L]{}
+    \fancyhead[C]{数字电子技术基础课程设计}
+    \fancyhead[R]{}
+    \fancyfoot[C]{\thepage}
+}
+
+\titleformat{\chapter}[display] {\normalfont\bfseries}{}{0pt}{\Huge}
+\titlespacing*{\chapter}{0pt}{-30pt}{20pt}
+
+\renewcommand{\headrulewidth}{0.4pt}
+\renewcommand{\footrulewidth}{0.4pt}
+
+\renewcommand{\contentsname}{目录}
+
+\usepackage[colorlinks=true, linkcolor=black, urlcolor=blue]{hyperref}
+
+\begin{document}
+
+
+
+\pagenumbering{roman}
+\tableofcontents
+\newpage
+
+\clearpage
+\pagenumbering{arabic}
+
+\chapter{课程设计题目}
+本次课程设计题目为“多功能数字时钟”。
+
+\section{功能要求}
+本项目的功能要求如下：
+\begin{itemize}
+    \item 进行正常的时、分、秒计数, 使用24小时制显示时间
+    \item 利用按键实现“校时”“校分”功能：
+        \begin{enumerate}
+            \item 按下“校时”键时, 计数器迅速递增, 并按24小时循环
+            \item 按下“校分”键时, 计数器迅速递增, 并按60分钟循环
+            \item 按下“清零”键时，计时器全部清零
+        \end{enumerate}
+    \item 利用扬声器做整点报时，报时五声
+    \item 实现闹时功能，可选择：
+        \begin{enumerate}
+            \item 预置固定的闹时时间的方法
+            \item 利用系统的输入数据随时设定闹时时间
+        \end{enumerate}
+\end{itemize}
+
+\section{仿真方案与设计方法选择}
+考虑到要求的功能比较简单，本项目采用如下架构：
+
+\begin{itemize}
+    \item 使用Verilog HDL语言进行设计和TestBench编写
+    \item 采用IVerilog进行仿真验证
+    \item 如果需要网表，采用yosys进行综合
+    \item 网表和波形文件的可视化采用VSCode的Digital IDE插件实现
+\end{itemize}
+
+由于清零和复位本质上是一回事，本项目不设置单独的清零键，而是使用“复位”键作为清零键。\par
+考虑到“闹时”这一功能的实用性，本项目额外增加一个“停止闹钟”键，用于停止闹时，同时利用系统的输入数据随时设定闹时时间。\par
+由于Digital IDE等波形查看工具无法解码数码管的段码并显示，且使用Verilog HDL语言将二进制转换到数码管的段码本质上视需要一个组合逻辑的switch就可以实现，为了方便调试，仿真阶段不再将输出转译到数码管的段码，而是直接显式二进制数据；上板时为驱动真实的六位共阴数码管，另设一个动态扫描模块（见 2.7 节）。 \par
+本项目将使用自底向上的设计方法，先设计每个模块的功能，再将这些模块组合起来实现整个系统的功能。
+
+\chapter{设计思路及详细实现}
+首先对项目进行功能模块拆分，将其拆解为方便测试的、容易复用的小模块。对于本项目，模块拆分如下：
+\begin{itemize}
+    \item 时钟分频模块：参数化的计数分频器，将系统时钟分频到1Hz，使用参数配置分频系数
+    \item 时间计数模块：本质上是一个参数化的模N计数器，带有计数使能和进位输出，使用参数配置模值
+    \item 时钟核心顶层模块：将时钟分频模块和时间计数模块组合起来，实现时、分、秒的计数，同时为扩展模块提供必要的信号
+    \item 闹钟模块：根据系统输入数据，在当前时刻大于等于设定的闹时时间时，触发蜂鸣器输出
+    \item 整点报时模块：当当前时刻的分和秒都为0时，触发五声整点报时
+\end{itemize}
+
+\section{时钟分频模块}
+\begin{table}[h]
+    \centering
+    \begin{tabular}{|c|c|c|}
+        \hline
+        端口名 & 方向 & 备注 \\
+        \hline
+        InputCLK & 输入 & 输入时钟 \\
+        \hline
+        SysRST & 输入 & 系统复位信号 \\
+        \hline
+        OutputCLK & 输出 & 输出时钟  \\
+        \hline
+    \end{tabular}
+    \caption{时钟分频模块端口表}
+\end{table}
+我们给它一个参数DivideRatio，用于配置分频系数。并通过综合器的编译期函数实现自动位宽计算，关键代码如下：
+\begin{verbatim}
+module ClockDivider #(parameter integer DivideRatio = 32768) (
+    input wire SysRST,
+    input wire InputCLK,
+    output wire OutputCLK
+);
+localparam integer FlipCount = DivideRatio / 2;
+localparam integer DivideCounterWidth = $clog2(FlipCount);
+reg ClockBuffer;
+reg[DivideCounterWidth-1:0] DivideCounter;
+\end{verbatim}
+接下来就是实现计数分频器的逻辑了，它的算法如下：
+\begin{itemize}
+    \item 当SysRST为高电平时，将分频计数器清零，输出时钟也置为低电平
+    \item 当SysRST为低电平时，正常计数
+        \begin{itemize}
+            \item 当分频计数器未达到FlipCount-1时，正常增长
+            \item 当分频计数器达到FlipCount-1时，将输出时钟取反，同时将分频计数器清零
+        \end{itemize}
+\end{itemize}
+\newpage
+这部分算法的实现比较简单，故而直接给出Verilog HDL代码，不再做过多多余的解释：
+\begin{verbatim}
+assign OutputCLK = ClockBuffer;
+always @(posedge InputCLK or posedge SysRST) begin
+    if(SysRST) begin
+        ClockBuffer <= 1'b0;
+        DivideCounter <= {DivideCounterWidth{1'b0}};
+    end else begin
+        if(DivideCounter < FlipCount - 1) begin
+            DivideCounter <= DivideCounter + 1;
+        end else begin
+            DivideCounter <= {DivideCounterWidth{1'b0}};
+            ClockBuffer <= ~ClockBuffer;
+        end
+    end
+end
+\end{verbatim}
+
+\section{时间计数模块}
+\begin{table}[hpb]
+    \centering
+    \begin{tabular}{|c|c|c|}
+        \hline
+        端口名 & 方向 & 备注 \\
+        \hline
+        SysCLK & 输入 & 计数时钟 \\
+        \hline
+        SysRST & 输入 & 系统复位信号 \\
+        \hline
+        Increase & 输入 & 计数使能信号 \\
+        \hline
+        CarryOutput & 输出 & 进位输出信号 \\
+        \hline
+        Count & 输出 & 计数输出信号 \\
+        \hline
+    \end{tabular}
+    \caption{时间计数模块端口表}
+\end{table}
+由于该模块同时被用作时、分和秒的计数，我们需要将它的模值参数化，我们使用一个ModValue作为参数，并自动计算内部寄存器的位宽。再定义一些内部需要使用到的信号，代码如下：
+\begin{verbatim}
+module TimeCounter #(parameter integer ModValue = 24) (
+    input wire SysCLK,
+    input wire SysRST,
+    input wire Increase,
+    output wire [$clog2(ModValue) - 1:0] Count,
+    output wire CarryOutput
+);
+
+reg[$clog2(ModValue) - 1:0] CountRegister;
+
+assign Count = CountRegister;
+assign CarryOutput = (CountRegister == ModValue - 1) && Increase;
+\end{verbatim}
+\par
+这里采用组合逻辑生成进位信号，因为我们希望在计数到$\mathrm{ModValue}-1$时，能够立即触发进位，而不是等待下一个时钟周期。否则将导致级联模块时，进位信号延迟一个时钟周期，导致计数错误。\newpage
+接下来我们需要实现这个模块的逻辑, 首先我们理清楚这个模块的算法：
+\begin{itemize}
+    \item 当复位信号SysRST为高电平时，将计数器清零
+    \item 当SysRST为低电平时，正常计数
+        \begin{itemize}
+            \item 当计数使能信号Increase为高电平时，使能计数
+                \begin{itemize}
+                    \item 当计数器未达到ModValue-1时，正常增长
+                    \item 当计数器达到ModValue-1时，将计数器清零
+                \end{itemize}
+            \item 当计数使能信号Increase为低电平时，保持当前计数不变
+        \end{itemize}
+\end{itemize}
+将这部分思路转换到Verilog HDL，我们就可以写出如下代码：
+\begin{verbatim}
+always @(posedge SysCLK or posedge SysRST) begin
+    if(SysRST) begin
+        CountRegister <= {$clog2(ModValue) {1'b0}};
+    end else begin
+        if(Increase) begin
+            if(CountRegister < ModValue - 1) begin
+                CountRegister <= CountRegister + 1;
+            end else begin
+                CountRegister <= {$clog2(ModValue) {1'b0}};
+            end
+        end else begin
+            // Doing Nothing
+        end
+    end
+end
+\end{verbatim}
+
+这里稍微解释一下为什么虽然Increase的信号为低电平时我们什么都没有做，但笔者还是写了else block。这是因为Verilog HDL的组合逻辑综合时，如果else block为空，综合器会插入一个电平敏感的Latch，这通常不是我们期望的行为。所以笔者在写Verilog HDL时，无论必要与否总是有if必有else，避免某天在真的写出了Latch导致时序错误。
+
+\section{时钟核心顶层模块}
+\begin{table}[h]
+    \centering
+    \begin{tabular}{|c|c|c|}
+        \hline
+        端口名 & 方向 & 描述 \\
+        \hline
+        SysCLK & 输入 & 系统时钟 \\
+        \hline
+        SysRST & 输入 & 系统复位信号 \\
+        \hline
+        AdjustMinute & 输入 & 校分信号 \\
+        \hline
+        AdjustHour & 输入 & 校时信号 \\
+        \hline
+        ClockPPS & 输出 & 秒脉冲信号，来自SysCLK分频 \\
+        \hline
+        DayChanged & 输出 & 日期变更信号，用于闹钟 \\
+        \hline
+        ClockHour & 输出 & 时钟小时输出 \\
+        \hline
+        ClockMinute & 输出 & 时钟分钟输出 \\
+        \hline
+        ClockSecond & 输出 & 时钟秒输出 \\
+        \hline
+    \end{tabular}
+    \caption{时钟核心顶层模块端口表}
+\end{table}
+\newpage
+这部分实际上没有什么好说的，只是将之前的模块组合起来，同时添加同于校时和校分的组合逻辑。我们直接给出代码：
+\begin{verbatim}
+module ClockCore #(parameter integer SystemClockFrequency) (
+    input wire SysCLK,
+    input wire SysRST,
+    input wire AdjustMinute,
+    input wire AdjustHour,
+    output wire ClockPPS,
+    output wire DayChanged,
+    output wire [4:0] ClockHour,
+    output wire [5:0] ClockMinute,
+    output wire [5:0] ClockSecond
+);
+
+ClockDivider #(SystemClockFrequency) InputDivider (
+    .SysRST(SysRST),
+    .InputCLK(SysCLK),
+    .OutputCLK(ClockPPS)
+);
+wire SecondCarryOutput, MinuteCarryOutput, HourCarryOutput; 
+wire MinuteIncrease, HourIncrease;
+assign MinuteIncrease = AdjustMinute | SecondCarryOutput;
+assign HourIncrease = AdjustHour | MinuteCarryOutput;
+assign DayChanged = 
+    (ClockHour == 5'd23) && (ClockMinute == 6'd59)
+    && (ClockSecond == 6'd59);
+TimeCounter #(60) SecondCounter (
+    .SysRST(SysRST),
+    .SysCLK(ClockPPS),
+    .Increase(1'b1),
+    .CarryOutput(SecondCarryOutput),
+    .Count(ClockSecond)
+);
+TimeCounter #(60) MinuteCounter (
+    .SysRST(SysRST),
+    .SysCLK(ClockPPS),
+    .Increase(MinuteIncrease),
+    .CarryOutput(MinuteCarryOutput),
+    .Count(ClockMinute)
+);
+TimeCounter #(24) HourCounter (
+    .SysRST(SysRST),
+    .SysCLK(ClockPPS),
+    .Increase(HourIncrease),
+    .CarryOutput(HourCarryOutput),
+    .Count(ClockHour)
+);
+endmodule
+\end{verbatim}
+\newpage
+\section{闹钟模块}
+\begin{table}[h]
+    \centering
+    \begin{tabular}{|c|c|c|}
+        \hline
+        端口名 & 方向 & 描述 \\
+        \hline
+        SysCLK & 输入 & 系统时钟 \\
+        \hline
+        SysRST & 输入 & 系统复位信号 \\
+        \hline
+        ClockPPS & 输入 & 秒脉冲信号，来自SysCLK分频 \\
+        \hline
+        StopAlarm & 输入 & 停止闹钟 \\
+        \hline
+        DayChanged & 输入 & 日期变更信号，用于闹钟 \\
+        \hline
+        AlarmHour & 输入 & 闹钟小时设置 \\
+        \hline
+        AlarmMinute & 输入 & 闹钟分钟设置 \\
+        \hline
+        ClockHour & 输入 & 当前小时数 \\
+        \hline
+        ClockMinute & 输入 & 当前分钟数 \\
+        \hline
+        ClockSecond & 输入 & 当前秒数 \\
+        \hline
+        AlarmPulse & 输出 & 闹钟脉冲信号 \\
+        \hline
+    \end{tabular}
+    \caption{闹钟模块端口表}
+\end{table}
+
+这个模块的逻辑相对复杂，我们慢慢拆解它的代码。首先是模块的端口定义：
+\begin{verbatim}
+module Alarm (
+    input wire SysCLK,
+    input wire SysRST,
+    input wire ClockPPS,
+    input wire StopAlarm,
+    input wire DayChanged,
+    input wire [4:0] AlarmHour,
+    input wire [5:0] AlarmMinute,
+    input wire [4:0] ClockHour,
+    input wire [5:0] ClockMinute,
+    input wire [5:0] ClockSecond,
+    output wire AlarmPulse
+); 
+\end{verbatim}
+然后是一些内部的信号和寄存器的定义：
+\begin{verbatim}
+reg AlarmActive, AlarmActivated;
+wire [16:0] AlarmTime;
+wire [16:0] ClockTime;
+assign AlarmPulse = AlarmActive & ClockPPS;
+assign AlarmTime = {AlarmHour, AlarmMinute, 6'd0};
+assign ClockTime = {ClockHour, ClockMinute, ClockSecond};
+\end{verbatim}
+
+这里的AlarmActive是闹钟激活标识，用于使能闹钟脉冲输出。AlarmActivated是当前日期闹钟已激活标识，用于防止重复激活闹钟。
+
+可以看到我们实际上将闹钟触发时间和当前时间都拼接成了两个17位的二进制信号，这是为了方便比较。如果不拼接，比较时间的逻辑将比较复杂。
+
+而闹钟的脉冲输出这来自于AlarmActive和ClockPPS两个信号的逻辑与，这是因为我们希望闹钟发出的是嘀嘀声，而非连续的蜂鸣音。
+\newpage
+最后就是这个模块最核心的always块：
+\begin{verbatim}
+always @(posedge SysCLK or posedge SysRST) begin
+    if(SysRST) begin
+        AlarmActive <= 1'b0;
+        AlarmActivated <= 1'b0;
+    end else begin
+        if (StopAlarm) begin
+            AlarmActive <= 1'b0;
+        end else if(DayChanged) begin
+            AlarmActivated <= 1'b0;
+        end selse
+        if((~AlarmActivated) && (ClockTime >= AlarmTime)) begin
+            AlarmActive <= 1'b1;
+            AlarmActivated <= 1'b1;
+        end
+    end
+end
+\end{verbatim}
+
+这里实际上看着代码就可以直接得到它的逻辑：
+\begin{itemize}
+    \item 当系统复位时，复位所有状态。
+    \item 当系统正常运行时，闹钟模块按如下逻辑运行：
+    \begin{itemize}
+        \item 当当前时间大于等于闹钟时间时，激活闹钟，并设置已激活标识
+        \item 当StopAlarm信号为高电平时，停用闹钟，清除闹钟激活标识
+        \item 当日期变更时，清除闹钟已激活标识
+    \end{itemize}
+\end{itemize}
+
+\section{整点报时模块}
+\begin{table}[h]
+    \centering
+    \begin{tabular}{|c|c|c|}
+        \hline
+        端口名 & 方向 & 描述 \\
+        \hline
+        SysCLK & 输入 & 系统时钟 \\
+        \hline
+        SysRST & 输入 & 系统复位信号 \\
+        \hline
+        ClockPPS & 输入 & 秒脉冲信号，来自SysCLK分频 \\
+        \hline
+        ClockHour & 输入 & 当前小时数 \\
+        \hline
+        ClockMinute & 输入 & 当前分钟数 \\
+        \hline
+        ClockSecond & 输入 & 当前秒数 \\
+        \hline
+        ChimePulse & 输出 & 整点报时脉冲信号 \\
+        \hline
+    \end{tabular}
+    \caption{整点报时模块端口表}
+\end{table}
+\textbf{注意}:当前模块的实现实际上有一定瑕疵：其在五声报时结束后会额外输出一个SysCLK周期长度的高电平脉冲。但由于修复这部分需要付出额外的LUT资源，同时SysCLK通常频率很高，笔者选择将这个缺陷视为一个可接受的trade-off。
+\newpage
+这部分的核心逻辑实际上也就是一个比较，即： 当前分钟数为0,且秒数小于5时，整点报时激活信号被置为高电平，否则为低电平。再用激活信号与秒脉冲信号进行逻辑与，实现脉冲输出。\\
+这部分的代码如下：
+\begin{verbatim}
+odule Chime  #(parameter integer PulseCount = 5)(
+    input wire SysCLK,
+    input wire SysRST,
+    input wire ClockPPS,
+    input wire [4:0] ClockHour,
+    input wire [5:0] ClockMinute,
+    input wire [5:0] ClockSecond,
+    output wire ChimePulse
+);
+
+reg ChimeActive;
+assign ChimePulse = ChimeActive & ClockPPS;
+
+always @(posedge SysCLK or posedge SysRST) begin
+    if(SysRST) begin
+        ChimeActive <= 1'b0;
+    end else begin
+        if((ClockMinute == 6'd0) & (ClockSecond <= 6'd5)) begin
+            ChimeActive <= 1'b1;
+        end else begin
+            ChimeActive <= 1'b0;
+        end
+    end
+end
+
+endmodule
+\end{verbatim}
+
+\section{整体顶层模块}
+\begin{table}[h]
+    \centering
+    \begin{tabular}{|c|c|c|}
+        \hline
+        端口名 & 方向 & 描述 \\
+        \hline
+        SysCLK & 输入 & 系统时钟 \\
+        \hline
+        SysRST & 输入 & 系统复位信号 \\
+        \hline
+        AdjustMinute & 输入 & 校分信号 \\
+        \hline
+        AdjustHour & 输入 & 校时信号 \\
+        \hline
+        StopAlarm & 输入 & 停止闹钟信号 \\
+        \hline
+        AlarmHour & 输入 & 闹钟小时设置 \\
+        \hline
+        AlarmMinute & 输入 & 闹钟分钟设置 \\
+        \hline
+        ClockHour & 输出 & 当前小时数 \\
+        \hline
+        ClockMinute & 输出 & 当前分钟数 \\
+        \hline
+        ClockSecond & 输出 & 当前秒数 \\
+        \hline
+        Buzzer & 输出 & 蜂鸣器输出信号 \\
+        \hline
+    \end{tabular}
+    \caption{整体顶层模块端口表}
+\end{table}
+\newpage
+与时钟核心顶层模块类似，这部分几乎没有逻辑，就是将各个模块的输出连接起来，故直接给出代码：
+\begin{verbatim}
+module MultiFunctionalClock #(parameter integer SysCLKFreq)(
+    input wire SysCLK,
+    input wire SysRST,
+    input wire AdjustMinute,
+    input wire AdjustHour,
+    input wire StopAlarm,
+    input wire [4:0] AlarmHour,
+    input wire [5:0] AlarmMinute,
+    output wire [4:0] ClockHour,
+    output wire [5:0] ClockMinute,
+    output wire [5:0] ClockSecond,
+    output wire Buzzer);
+wire ClockPPS, DayChanged, AlarmPulse, ChimePulse;
+assign Buzzer = AlarmPulse | ChimePulse
+ClockCore #(SystemClockFrequency) ClockCore_Instance (
+    .SysCLK(SysCLK),
+    .SysRST(SysRST),
+    .AdjustMinute(AdjustMinute),
+    .AdjustHour(AdjustHour),
+    .ClockPPS(ClockPPS),
+    .DayChanged(DayChanged),
+    .ClockHour(ClockHour),
+    .ClockMinute(ClockMinute),
+    .ClockSecond(ClockSecond));
+Alarm Alarm_Instance (
+    .SysCLK(SysCLK),
+    .SysRST(SysRST),
+    .ClockPPS(ClockPPS),
+    .StopAlarm(StopAlarm),
+    .DayChanged(DayChanged),
+    .AlarmHour(AlarmHour),
+    .AlarmMinute(AlarmMinute),
+    .ClockHour(ClockHour),
+    .ClockMinute(ClockMinute),
+    .ClockSecond(ClockSecond),
+    .AlarmPulse(AlarmPulse));
+Chime #(5) Chime_Instance (
+    .SysCLK(SysCLK),
+    .SysRST(SysRST),
+    .ClockPPS(ClockPPS),
+    .ClockHour(ClockHour),
+    .ClockMinute(ClockMinute),
+    .ClockSecond(ClockSecond),
+    .ChimePulse(ChimePulse));
+endmodule
+\end{verbatim}
+
+\section{数码管动态扫描模块}
+前面几个模块只负责“算时间”，要把时间显示出来，还需要一个数码管驱动模块。本设计使用 0.36 英寸 6 位共阴数码管，段码与位选共 14 根线。
+
+如果 6 位数字各用一套段线，需要 \(6\times 8=48\) 根 I/O，显然不现实。因此采用\textbf{动态扫描}：8 根段线由 6 位共用，6 根位选线轮流选中其中一位，只要切换速度足够快，人眼因视觉暂留看到的便是 6 位同时点亮。
+
+扫描频率取 1\,kHz（每位 1\,ms，整屏刷新 166\,Hz），既不会闪烁，也不会因切换过快而亮度不足。注意这里用的是“使能脉冲”而不是分频时钟：所有寄存器仍然工作在 27\,MHz 时钟下，避免多时钟域带来的时序问题。段码与数码管各段的对应关系如图~\ref{fig:segmap} 所示。
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.75\textwidth]{../fpga/tang-nano-9k/segment-map.png}
+    \caption{数码管段位定义}\label{fig:segmap}
+\end{figure}
+
+本模块的端口如表~\ref{tab:seg7port} 所示。
+
+\begin{table}[H]
+    \centering
+    \caption{数码管扫描模块端口表}\label{tab:seg7port}
+    \begin{tabular}{|c|c|c|}
+        \hline
+        端口名 & 方向 & 描述 \\
+        \hline
+        clk & 输入 & 系统时钟（27\,MHz） \\
+        \hline
+        rst & 输入 & 复位信号，高有效 \\
+        \hline
+        hour\_in & 输入 & 小时数（0\textasciitilde 23） \\
+        \hline
+        min\_in & 输入 & 分钟数（0\textasciitilde 59） \\
+        \hline
+        sec\_in & 输入 & 秒数（0\textasciitilde 59） \\
+        \hline
+        seg & 输出 & 段码，\{dp,g,f,e,d,c,b,a\}，高电平点亮 \\
+        \hline
+        dig & 输出 & 位选，dig[0] 为最左位 \\
+        \hline
+    \end{tabular}
+\end{table}
+
+核心代码如下，其中位计数 \texttt{pos} 从 0 到 5 循环，\texttt{pos=0} 对应最左的“时十位”，\texttt{pos=5} 对应最右的“秒个位”，小数点固定加在“时个位”和“分个位”上，显示格式为 \texttt{HH.MM.SS}：
+
+\begin{verbatim}
+reg [2:0] pos;
+always @(posedge clk or posedge rst) begin
+    if (rst)      pos <= 3'd0;
+    else if (tick) pos <= (pos == 3'd5) ? 3'd0 : pos + 1'b1;
+end
+
+always @(*) begin
+    dp_on = 1'b0;
+    case (pos)
+        3'd0: cur = hour_in / 10;
+        3'd1: begin cur = hour_in % 10; dp_on = 1'b1; end
+        3'd2: cur = min_in  / 10;
+        3'd3: begin cur = min_in  % 10; dp_on = 1'b1; end
+        3'd4: cur = sec_in  / 10;
+        default: cur = sec_in  % 10;
+    endcase
+end
+
+always @(*) begin
+    dig = 6'b000000;
+    if (!rst) dig[pos] = 1'b1;
+end
+\end{verbatim}
+
+段码采用共阴接法的查表方式，例如数字 0 需要 a、b、c、d、e、f 六段点亮，对应二进制 0011\_1111，即 8'h3F；数字 8 全部点亮为 8'h7F。
+
+\section{按键消抖模块}
+机械按键在按下与松开的瞬间会产生 5\textasciitilde 20\,ms 的抖动，若直接送入电路，一次按键会被识别成多次。本设计采用“两级同步 + 稳定判定”的方法消抖。
+
+\begin{enumerate}
+    \item 先用两级触发器把异步的按键信号同步到 27\,MHz 时钟域，防止亚稳态；
+    \item 用一个计数器统计“状态与当前输出不同”持续的周期数，连续满 20\,ms 才认可新状态；
+    \item 输出两个信号：\texttt{level} 表示消抖后的电平（按住期间一直为高），\texttt{pulse} 表示按下瞬间的单周期脉冲。
+\end{enumerate}
+
+参数 \texttt{ActiveLow} 用于兼容不同极性的按键：本设计的板载按键按下时为低电平，故取 1；若外接高有效按键，改成 0 即可。核心代码如下：
+
+\begin{verbatim}
+wire pressed = ActiveLow ? ~raw_d2 : raw_d2;
+
+always @(posedge clk or posedge rst) begin
+    if (rst) begin
+        cnt    <= 0;
+        stable <= 1'b0;
+    end else if (pressed != stable) begin
+        if (cnt == CNT_MAX - 1) begin
+            cnt    <= 0;
+            stable <= pressed;
+        end else begin
+            cnt <= cnt + 1'b1;
+        end
+    end else begin
+        cnt <= 0;
+    end
+end
+
+assign level = stable;
+assign pulse = stable & ~stable_d;
+\end{verbatim}
+
+其中 \texttt{CNT\_MAX = (ClockFreq/1000) * Ms}，即 27\,MHz 下 20\,ms 对应 540\,000 个时钟周期。
+
+\section{长按判定模块}
+在实际使用中发现一个问题：闹钟响的时候，按一下按键是为了“停止闹钟”，但这个按键同时又是校时/校分键，于是停止闹钟的同时时间也被改掉了。
+
+解决办法是在按键与时钟核心之间加一级“长按判定”：按下不足 2 秒只当作“停止闹钟”，按住超过 2 秒才真正进入校时/校分状态。这样短按与长按被彻底分开，既不影响停闹钟，也避免了误调时间。
+
+判定方法很直接：用 27\,MHz 时钟计数，2 秒对应 \(27000000\times 2 = 54\,000\,000\) 个周期，数满即置位；一旦松手立即清零，下次必须重新按满 2 秒。
+
+\begin{verbatim}
+always @(posedge clk or posedge rst) begin
+    if (rst) begin
+        cnt  <= 0;
+        held <= 1'b0;
+    end else if (!level) begin
+        cnt  <= 0;
+        held <= 1'b0;
+    end else if (!held) begin
+        if (cnt >= CNT_MAX - 1) begin
+            cnt  <= 0;
+            held <= 1'b1;
+        end else begin
+            cnt <= cnt + 1'b1;
+        end
+    end
+end
+
+assign hold = held;
+\end{verbatim}
+
+与此同时，时钟核心内部把节拍提高到 2\,Hz：秒计数仍然每秒加 1（靠相位标志对半分流），而校时、校分信号每一拍都有效，于是按住后每 0.5 秒时间变化一次，调整速度是原来的两倍。另外，校分时会把秒计数器清零，校时则不影响秒，符合一般电子表的习惯。
+
+\section{上板实现与引脚约束}
+前面的仿真工程使用 32768\,Hz 晶振作为时钟源，而实际的 FPGA 开发板（Sipeed Tang Nano 9K，器件 GW1NR-LV9QN88PC6/I5）板载 27\,MHz 晶振。因此上板时核心模块一行未改，只需要替换顶层、修改分频参数并补充引脚约束。
+
+上板顶层 \texttt{clock\_top\_full.v} 在原有三个模块的基础上，增加了上电复位、按键消抖、长按判定、数码管扫描与闹钟超时五个部分。其中上电复位用 20 位计数器实现：上电后计数器从 0 开始累加，最高位为 0 期间保持复位，约 \(2^{20}/27\,\mathrm{MHz}\approx 38.8\)\,ms 后释放，保证内部寄存器进入确定状态。
+
+引脚约束写在 \texttt{clock\_full.cst} 中，关键引脚如表~\ref{tab:pin} 所示。需要特别注意的是电平标准：除时钟脚外，本设计使用的引脚所属 Bank 为 3.3\,V，必须显式声明 \texttt{IO\_TYPE=LVCMOS33}，否则综合工具会按 1.8\,V 处理并与 Bank 电压冲突而报错；而引脚 3、4 与 10\textasciitilde 16 所在的 Bank 为 1.8\,V，不能声明为 LVCMOS33。
+
+\begin{table}[H]
+    \centering
+    \caption{上板引脚约束（节选）}\label{tab:pin}
+    \begin{tabular}{|c|c|c|}
+        \hline
+        信号 & 引脚 & 说明 \\
+        \hline
+        sys\_clk & 52 & 板载 27\,MHz 时钟 \\
+        \hline
+        key\_hour & 4 & 板载按键 S1（低有效） \\
+        \hline
+        key\_min & 3 & 板载按键 S2（低有效） \\
+        \hline
+        seg[0]\textasciitilde seg[7] & 42,48,49,76,68,69,70,71 & 段选，经 330\,$\Omega$ 限流 \\
+        \hline
+        dig[0]\textasciitilde dig[5] & 72,73,74,75,77,51 & 位选，经 1\,k$\Omega$ 驱动 S8050 \\
+        \hline
+        buzzer & 41 & 有源蜂鸣器（高电平响） \\
+        \hline
+        gnd\_aux & 33 & 恒低电平，作备用“地” \\
+        \hline
+    \end{tabular}
+\end{table}
+
+数码管的公共极不能直接由 I/O 灌电流驱动：一位数码管在显示“8”时 8 段同时点亮，按 \((3.3-1.8)/330\approx 4.5\)\,mA 计算，公共极电流可达 36\,mA，远超单个 I/O 的能力。因此每位公共极串一只 S8050 三极管，基极经 1\,k$\Omega$ 接 FPGA，集电极接数码管公共脚，发射极接地，由三极管承担这 36\,mA。整块电路的连线如图~\ref{fig:wiring} 所示。
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.95\textwidth]{../fpga/tang-nano-9k/wiring-diagram.png}
+    \caption{上板连线图}\label{fig:wiring}
+\end{figure}
+
+综合与布局布线后，整个设计的资源占用为 476 个 LUT、219 个触发器，分别占器件资源的 6\% 与 3\%，余量充足。
+
+\chapter{功能验证与仿真结果}
+由于TestBench代码实在没有什么逻辑可言，本章不会给出测试代码，而只给出波形图及其解释。若对于测试代码感兴趣，可以在\href{https://github.com/ZhiYi-R/DigitalCircuitCourseDesign_MultiFunctionalClock}{本项目的GitHub仓库}找到。
+\section{单元测试}
+本节将测试各个单元模块，并给出对应的测试波形及其解释。
+\subsection{时钟分频模块}
+我们在TestBench中例化一个分频系数为500的时钟分频模块，并给它一个时钟输入，其波形如图：
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1.0\textwidth]{../images/ClockDivider.png}
+    \caption{时钟分频模块测试波形}
+\end{figure}
+可以看到我们从高频时钟信号中生成了低频时钟信号，那么这个分频出来的信号是否是正确的呢？我们将这个波形放大来查看时钟跳变的边沿：
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1.0\textwidth]{../images/ClockDivider_Detail_Rising.png}
+    \caption{时钟上升沿测试波形}
+\end{figure}
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1.0\textwidth]{../images/ClockDivider_Detail_Falling.png}
+    \caption{时钟下降沿测试波形}
+\end{figure}
+可以看到计数器每个SysCLK周期增加1，而无论是输出时钟上升沿还是下降沿，都是在计数器递增到249时，即经过了250个SysCLK周期后，输出时钟翻转，符合我们的预期。\newpage
+
+\subsection{时钟计数模块}
+由于本模块实际上需要级联使用，故而在测试用例中例化两个模数为10的时钟计数模块，并将它们级联起来。
+其测试波形如图：
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1.0\textwidth]{../images/TimeCounter.png}
+    \caption{时钟计数模块测试波形}
+\end{figure}
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1.0\textwidth]{../images/TimeCounter_Detail.png}
+    \caption{时钟计数模块级联进位测试波形}
+\end{figure}
+可以看到两级模块均正常工作，且级联进位功能也正常。符合我们的预期，测试通过。
+\subsection{闹钟模块}
+这部分测试比较复杂，我们需要测试闹钟的各种功能：
+\begin{enumerate}
+    \item 是否能正常响铃
+    \item 手动停止后是否会被异常激活
+    \item 日期变更后是否能重复当前闹钟
+\end{enumerate}
+测试波形如下：
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1.0\textwidth]{../images/Alarm.png}
+    \caption{闹钟模块测试波形}
+\end{figure}
+可以看到，当前时间大于设置时间后，会触发闹钟，并开始响铃。而当手动停止后，闹钟不再响铃，且不再被重复激活。当日期变更信号触发后，闹钟又在判定当前时间大于设置时间后触发，并开始响铃。符合我们的预期，测试通过。
+\newpage
+\subsection{整点报时模块}
+这部分由于实现的关系，我们要模拟一个真实的“秒数”信号给本模块，其测试波形如下：
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1.0\textwidth]{../images/Chime.png}
+    \caption{整点报时模块测试波形}
+\end{figure}
+可以看到，当分和秒都为0时，整点报时模块会触发一次，输出五个脉冲。符合我们的预期，测试通过。\\
+\textbf{注意}：这里看起来输出了六个脉冲是因为TestBench中直接将SysCLK作为ClockPPS，额外的一个SysCLK周期长度的脉冲看起来就像“第六声”。在实际使用中，这个额外的脉冲会相当短，人耳几乎无法感知。
+\section{集成测试}
+这部分我们将测试两个顶层模块的功能，并给出对应的测试波形及其解释。
+\subsection{时钟核心顶层模块}
+在本测试中我们将测试时钟核心顶层模块的如下功能：
+\begin{enumerate}
+    \item 秒、分钟、小时是否能正常计数
+    \item 校时与校分功能是否正常
+    \item 用于连接扩展模块的信号是否正常
+\end{enumerate}
+本测试整体波形如下：
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1.0\textwidth]{../images/ClockCore.png}
+    \caption{时钟核心顶层模块测试波形}
+\end{figure}
+\newpage
+我们放大几处关键的测试波形如下：
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1.0\textwidth]{../images/ClockCore_Detail_SecondCarry.png}
+    \caption{秒进位与校分测试波形}
+\end{figure}
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1.0\textwidth]{../images/ClockCore_Detail_MinuteCarry.png}
+    \caption{分钟进位与校时测试波形}
+\end{figure}
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1.0\textwidth]{../images/ClockCore_Detail_DayChanged.png}
+    \caption{日期变更测试波形}
+\end{figure}
+可以看到，当时、分、秒计数器满时，都会输出一个进位脉冲，同时自身计数归零；当校时与校分功能被触发时，对应的计数器数值每秒递增1。而当时间到达23:59:59时，会触发一次日期变更信号，输出一个脉冲。符合我们的预期，测试通过。
+
+\newpage
+\subsection{整体顶层模块}
+在这个测试中，我们将全面的测试多功能时钟的所有功能。首先给出整体的测试波形：
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1.0\textwidth]{../images/MultiFunctionalClock.png}
+    \caption{整体顶层模块测试波形}
+\end{figure}
+我们首先观察复位与整点报时功能，放大波形如下：
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1.0\textwidth]{../images/MultiFunctionalClock_Detail_ResetAndChime.png}
+    \caption{复位与整点报时测试波形}
+\end{figure}
+可以看到复位功能正常，整点报时功能正常。（前文提到的额外一个SysCLK长度的脉冲在此处体现出区别）接下来我们来观察校时和校分功能，放大波形如下：
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1.0\textwidth]{../images/MultiFunctionalClock_Detail_AdjustHour.png}
+    \caption{校时测试波形}
+\end{figure}
+\newpage
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1.0\textwidth]{../images/MultiFunctionalClock_Detail_AdjustMinute.png}
+    \caption{校分测试波形}
+\end{figure}
+可以看到校时与校分功能正常。然后我们来观察闹钟的基本功能，放大波形如下：
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1.0\textwidth]{../images/MultiFunctionalClock_Detail_Alarm.png}
+    \caption{闹钟测试波形}
+\end{figure}
+可以看到，闹钟在设置时间后会触发，且在手动停止成功。最后我们来看闹钟的重复触发功能，放大波形如下：
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=1.0\textwidth]{../images/MultiFunctionalClock_Detail_DayChangedAndAlarmRetrig.png}
+    \caption{闹钟重复触发测试波形}
+\end{figure}
+可以看到，当日期变更信号触发后，闹钟在满足触发条件后再次触发。至此，所有的模块都符合我们的预期，测试通过。
+\section{上板实测}
+仿真只能证明逻辑正确，真正把电路做出来还要经过综合、布局布线、约束与焊接四道关。本设计在 Tang Nano 9K 上完成了实物验证。
+
+焊接在万能板上完成：FPGA 开发板插在板子左侧，右侧固定数码管，两者之间的段线各串一只 330\,$\Omega$ 限流电阻，6 根位选线各串 1\,k$\Omega$ 后接到 S8050 的基极，三极管集电极接数码管公共脚、发射极统一接地，底部为有源蜂鸣器。所有连线集中在板子背面，如图~\ref{fig:board} 所示。
+
+\begin{figure}[H]
+    \centering
+    \begin{minipage}[t]{0.49\textwidth}
+        \centering
+        \includegraphics[width=\textwidth]{../fpga/tang-nano-9k/photos/front.jpg}
+    \end{minipage}
+    \hfill
+    \begin{minipage}[t]{0.49\textwidth}
+        \centering
+        \includegraphics[width=\textwidth]{../fpga/tang-nano-9k/photos/back.jpg}
+    \end{minipage}
+    \caption{多功能数字时钟实物（左：正面；右：背面走线）}\label{fig:board}
+\end{figure}
+
+上电后数码管显示 \texttt{00.03.28}（时、分、秒分别对应 00、03、28），秒位每秒递增，两个小数点分别位于“时个位”和“分个位”之后，与实际时间格式一致，说明段选、位选与扫描时序均正确。
+
+随后逐项测试功能，结果如表~\ref{tab:boardtest} 所示。
+
+\begin{table}[H]
+    \centering
+    \caption{上板功能测试结果}\label{tab:boardtest}
+    \begin{tabular}{|c|c|}
+        \hline
+        测试项目 & 现象与结论 \\
+        \hline
+        正常走时 & 秒每秒加 1，满 60 进分，满 60 进时，24 小时回绕，正常 \\
+        \hline
+        校分（长按 S2） & 按住满 2 秒后分钟每 0.5 秒加 1，秒同时清零，正常 \\
+        \hline
+        校时（长按 S1） & 按住满 2 秒后小时每 0.5 秒加 1，秒不受影响，正常 \\
+        \hline
+        短按 & 只停止闹钟，不改变时间，正常 \\
+        \hline
+        整点报时 & 每逢整点响 5 声，正常 \\
+        \hline
+        闹钟 & 到设定时刻蜂鸣器响，按任意键或响满 30 秒后停止，正常 \\
+        \hline
+        掉电重启 & 程序保存在外部 Flash，重新上电自动运行；时间从 00:00:00 重新开始 \\
+        \hline
+    \end{tabular}
+\end{table}
+
+调试过程中确实遇到过几个问题，都通过修改设计解决：一是位选引脚最初误用了 SPI Flash 的专用引脚，综合时报“专用引脚”错误；二是部分引脚漏写 \texttt{IO\_TYPE}，导致 Bank 电压冲突；三是闹钟最初用“大于等于”比较，上电时若已过设定时刻会立即响个不停，改为精确匹配并增加 30 秒超时后正常；四是停闹钟的按键会同时触发校时，加入长按判定后解决。
+
+\chapter{心得与体会}
+本次数字电子技术基础课程设计的题目是“多功能数字时钟”。从读懂原理、编写 Verilog、跑通仿真，到画连线、焊板子、上电调试，我完整地走了一遍数字系统从设计到实物的全过程，收获远比单纯写代码要大。
+
+首先是模块化设计带来的好处。整个系统被拆成分频、计数、核心、闹钟、报时、扫描、消抖、长按八个模块，每个模块只有几十行代码，单独仿真通过后再拼起来。调试时哪一部分出问题，就回到那一个模块去看，不必面对一整份几百行的代码。后来往系统里增加“长按判定”这个功能时，我几乎没有改动其它模块，只在外层多接了一个零件，这让我第一次真切体会到“高内聚、低耦合”不是一句空话。
+
+其次是对时序的理解。刚接触 Verilog 时，我习惯用写软件的方式思考，总想着“下一步执行什么”；但硬件是并行的，所有 \texttt{always} 块同时在工作，真正决定结果的是时钟沿到来那一刻各个信号的值。设计中我特意区分了两种做法：计数器用“门控时钟”驱动（计满翻转），数码管扫描却用“使能脉冲”而不用分频时钟，因为前者逻辑简单，后者能避免多个时钟域互相干扰。这个取舍在仿真和上板时都没有出问题。
+
+第三是仿真与实物的差距。仿真里波形对了就算通过，实物却还要过综合、约束、引脚、电源、焊接几道关。我遇到的第一个坑是引脚：位选线一开始分配到了 SPI Flash 的专用引脚上，综合直接报错；第二个坑是电平标准，部分引脚漏写 \texttt{IO\_TYPE}，与所在 Bank 的电压冲突；第三个坑更隐蔽——闹钟用“大于等于”比较当前时间与设定时间，仿真时因为是从零点开始走，看不出问题，可实物上电时如果已经过了设定时刻，它就会立刻响个不停，只有按键才能停。改成精确匹配并加上 30 秒超时之后才彻底解决。
+
+第四个坑来自“一个按键干两件事”。闹钟响时按一下是停闹钟，可这个按键同时又是校时键，于是停闹钟的同时时间也被改了。最后的办法是加一级长按判定：按住不足 2 秒只停闹钟，按住超过 2 秒才进入校时，两者彻底分开。这类问题在纯软件里很难遇到，它逼着我去想“人到底会怎么按这个键”。
+
+焊接和调试同样磨人。万能板上没有现成的走线，所有连接都要自己规划：段线串 330\,$\Omega$ 限流，位选线串 1\,k$\Omega$ 驱动三极管，六只三极管的发射极并成一条地线，线不够长就用电阻引脚当“跨线桥”从背面绕。第一次上电前，我用万用表把每一根线逐一量了一遍，确认电源与地没有短路、相邻段之间没有粘连，才敢通电。数码管第一次点亮时显示的数字顺序是反的，小数点位置也不对，后来对照代码逐位核对，才把位序与段码改对。
+
+当然，设计仍有不足。一是跨天校时时如果直接从 23:5x 跳到 0x:xx，不经过 23:59:59，日期变更信号不会触发，当天的闹钟就不会响；二是整点报时的使能信号与秒脉冲不同步，理论上可能产生一个极窄的额外脉冲，虽然听不出来；三是没有加实时时钟芯片，掉电后时间只能从零开始，每次上电都要重新校时。这些地方如果有更多时间，都可以继续完善。
+
+总的来说，这次课设让我把课堂上学的计数器、分频、状态机、数码管驱动真正串了起来，也让我第一次体会到“设计—仿真—综合—焊接—调试”这条完整链路上每一步的分量。纸上得来终觉浅，只有亲手把电路做出来、看着它一秒一秒走起来，那些概念才真正变成自己的东西。
+
+\end{document}

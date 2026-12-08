@@ -1,0 +1,65 @@
+// Tang Nano 9K constraints: full clock (6-digit 7-seg + buzzer + 2 board keys)
+//
+// 7-seg: 0.36 inch 6-digit common cathode, 14 real pins of 22 positions, 2.54mm pitch
+//   segments A..G,DP each through 330 ohm
+//   commons D1..D6 each through 1k to S8050 base (emitter GND, collector to digit common)
+// buzzer: active module, high level triggers
+// keys: onboard S1 = pin 4 (set hour), S2 = pin 3 (set minute), active low
+//
+// Pin choice notes:
+//   - pins 3,4,10..16 sit in the 1.8V bank, so no IO_TYPE=LVCMOS33 there
+//   - pins 54,55,56,59..62 are dedicated SPI-flash pins on this package, never use them
+//   - 68..75 are HDMI differential pins but are also broken out on the headers,
+//     fine as single-ended 3.3V IO when HDMI is unused
+
+// ---------------- clock and keys ----------------
+IO_LOC "sys_clk"  52;
+IO_PORT "sys_clk" IO_TYPE=LVCMOS33 PULL_MODE=UP;
+
+IO_LOC "key_min"  3;
+IO_PORT "key_min" PULL_MODE=UP;
+
+IO_LOC "key_hour" 4;
+IO_PORT "key_hour" PULL_MODE=UP;
+
+// ---------------- 7-seg segments (through 330 ohm) ----------------
+// seg[0]=A  seg[1]=B  seg[2]=C  seg[3]=D  seg[4]=E  seg[5]=F  seg[6]=G  seg[7]=DP
+IO_LOC "seg[0]" 42;
+IO_PORT "seg[0]" IO_TYPE=LVCMOS33 PULL_MODE=DOWN DRIVE=8;
+IO_LOC "seg[1]" 48;
+IO_PORT "seg[1]" IO_TYPE=LVCMOS33 PULL_MODE=DOWN DRIVE=8;
+IO_LOC "seg[2]" 49;
+IO_PORT "seg[2]" IO_TYPE=LVCMOS33 PULL_MODE=DOWN DRIVE=8;
+IO_LOC "seg[3]" 76;
+IO_PORT "seg[3]" IO_TYPE=LVCMOS33 PULL_MODE=DOWN DRIVE=8;
+IO_LOC "seg[4]" 68;
+IO_PORT "seg[4]" IO_TYPE=LVCMOS33 PULL_MODE=DOWN DRIVE=8;
+IO_LOC "seg[5]" 69;
+IO_PORT "seg[5]" IO_TYPE=LVCMOS33 PULL_MODE=DOWN DRIVE=8;
+IO_LOC "seg[6]" 70;
+IO_PORT "seg[6]" IO_TYPE=LVCMOS33 PULL_MODE=DOWN DRIVE=8;
+IO_LOC "seg[7]" 71;
+IO_PORT "seg[7]" IO_TYPE=LVCMOS33 PULL_MODE=DOWN DRIVE=8;
+
+// ---------------- 7-seg digit selects (through 1k to S8050) ----------------
+// dig[0] = leftmost digit ... dig[5] = rightmost digit
+IO_LOC "dig[0]" 72;
+IO_PORT "dig[0]" IO_TYPE=LVCMOS33 PULL_MODE=DOWN DRIVE=8;
+IO_LOC "dig[1]" 73;
+IO_PORT "dig[1]" IO_TYPE=LVCMOS33 PULL_MODE=DOWN DRIVE=8;
+IO_LOC "dig[2]" 74;
+IO_PORT "dig[2]" IO_TYPE=LVCMOS33 PULL_MODE=DOWN DRIVE=8;
+IO_LOC "dig[3]" 75;
+IO_PORT "dig[3]" IO_TYPE=LVCMOS33 PULL_MODE=DOWN DRIVE=8;
+IO_LOC "dig[4]" 77;
+IO_PORT "dig[4]" IO_TYPE=LVCMOS33 PULL_MODE=DOWN DRIVE=8;
+IO_LOC "dig[5]" 51;
+IO_PORT "dig[5]" IO_TYPE=LVCMOS33 PULL_MODE=DOWN DRIVE=8;
+
+// ---------------- 备用"地"（恒低电平，当额外 GND 用，最多带 1~2 路） ----------------
+IO_LOC "gnd_aux" 33;
+IO_PORT "gnd_aux" IO_TYPE=LVCMOS33 PULL_MODE=DOWN DRIVE=8;
+// ---------------- buzzer ----------------
+IO_LOC "buzzer" 41;
+IO_PORT "buzzer" IO_TYPE=LVCMOS33 PULL_MODE=DOWN DRIVE=8;
+

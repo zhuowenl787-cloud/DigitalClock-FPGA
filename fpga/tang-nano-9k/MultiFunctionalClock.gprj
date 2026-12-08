@@ -1,0 +1,19 @@
+<?xml version="1" encoding="UTF-8"?>
+<!DOCTYPE gowin-fpga-project>
+<Project>
+    <Template>FPGA</Template>
+    <Version>5</Version>
+    <Device name="GW1NR-9C" pn="GW1NR-LV9QN88PC6/I5">gw1nr9c-004</Device>
+    <FileList>
+        <File path="src/clock_top.v" type="file.verilog" enable="1"/>
+        <File path="src/ClockCore.v" type="file.verilog" enable="1"/>
+        <File path="src/ClockDivider.v" type="file.verilog" enable="1"/>
+        <File path="src/TimeCounter.v" type="file.verilog" enable="1"/>
+        <File path="src/Alarm.v" type="file.verilog" enable="1"/>
+        <File path="src/Chime.v" type="file.verilog" enable="1"/>
+        <File path="src/Seg7.v" type="file.verilog" enable="1"/>
+        <File path="src/Debounce.v" type="file.verilog" enable="1"/>
+        <File path="src/LongPress.v" type="file.verilog" enable="1"/>
+        <File path="src/MultiFunctionalClock.cst" type="file.cst" enable="1"/>
+    </FileList>
+</Project>
